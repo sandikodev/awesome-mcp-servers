@@ -2,7 +2,7 @@ name: Check Glama Link
 
 on:
   pull_request_target:
-    types: [opened, edited, synchronize, closed]
+    types: [opened, synchronize, closed]
 
 permissions:
   contents: read
@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Post welcome comment
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         with:
           script: |
             const { owner, repo } = context.repo;
@@ -49,12 +49,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout base branch
-        uses: actions/checkout@v4
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           ref: ${{ github.event.pull_request.base.ref }}
 
       - name: Validate PR submission
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         with:
           script: |
             const fs = require('fs');
@@ -338,7 +338,7 @@ jobs:
             if (!noDuplicates) {
               const marker = '<!-- duplicate-check -->';
               if (!comments.some(c => c.body.includes(marker))) {
-                const dupes = duplicateUrls.map(u => `- ${u}`).join('\n');
+                const dupes = duplicateUrls.map(u => `- \`${u}\``).join('\n');
                 await github.rest.issues.createComment({
                   owner,
                   repo,
@@ -356,7 +356,7 @@ jobs:
             if (!allGithub) {
               const marker = '<!-- url-check -->';
               if (!comments.some(c => c.body.includes(marker))) {
-                const urls = nonGithubUrls.map(u => `- ${u}`).join('\n');
+                const urls = nonGithubUrls.map(u => `- \`${u}\``).join('\n');
                 await github.rest.issues.createComment({
                   owner,
                   repo,
@@ -375,7 +375,7 @@ jobs:
               const marker = '<!-- name-check -->';
               if (!comments.some(c => c.body.includes(marker))) {
                 const examples = badNameLines.map(
-                  b => `- \`${b.linkText}\` should be \`${b.expectedName}\``
+                  b => `- \`${b.linkText.replace(/`/g, '')}\` should be \`${b.expectedName.replace(/`/g, '')}\``
                 ).join('\n');
 
                 await github.rest.issues.createComment({
