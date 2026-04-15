@@ -1,5 +1,9 @@
 name: Check Glama Link
 
+# SECURITY: This workflow uses pull_request_target, which runs with write access
+# to the base repository. NEVER check out the PR's head branch (e.g.,
+# github.event.pull_request.head.ref or head.sha) as that would allow arbitrary
+# code execution from fork PRs. Only the base branch should be checked out.
 on:
   pull_request_target:
     types: [opened, edited, synchronize, closed]
@@ -14,9 +18,12 @@ jobs:
   welcome:
     if: github.event.action == 'closed' && github.event.pull_request.merged == true
     runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      pull-requests: write
     steps:
       - name: Post welcome comment
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         with:
           script: |
             const { owner, repo } = context.repo;
@@ -47,19 +54,45 @@ jobs:
   check-submission:
     if: github.event.action != 'closed'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
     steps:
       - name: Checkout base branch
-        uses: actions/checkout@v4
+        # SECURITY: Only check out the BASE branch, never the PR head.
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           ref: ${{ github.event.pull_request.base.ref }}
 
       - name: Validate PR submission
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         with:
           script: |
             const fs = require('fs');
             const { owner, repo } = context.repo;
             const pr_number = context.payload.pull_request.number;
+
+            // --- Sanitization helpers ---
+            // Escape markdown special characters to prevent injection via
+            // user-controlled PR content interpolated into bot comments.
+            function sanitizeMd(str) {
+              return str
+                .replace(/[\\`*_{}[\]()#+\-.!|~>]/g, '\\$&')
+                .replace(/\n/g, ' ')
+                .slice(0, 500);
+            }
+
+            // Validate that a string looks like a URL (scheme + host, no markdown)
+            function sanitizeUrl(str) {
+              try {
+                const u = new URL(str);
+                if (u.protocol !== 'https:' && u.protocol !== 'http:') return '[invalid-url]';
+                return u.href.slice(0, 500);
+              } catch {
+                return '[invalid-url]';
+              }
+            }
 
             // Read existing README to check for duplicates
             const readme = fs.readFileSync('README.md', 'utf8');
@@ -69,8 +102,8 @@ jobs:
               existingUrls.add(match[0].toLowerCase());
             }
 
-            // Get the PR diff
-            const { data: files } = await github.rest.pulls.listFiles({
+            // Get the PR diff (paginate to handle large PRs)
+            const files = await github.paginate(github.rest.pulls.listFiles, {
               owner,
               repo,
               pull_number: pr_number,
@@ -223,7 +256,8 @@ jobs:
             }
 
             // Post comments for issues, avoiding duplicates
-            const { data: comments } = await github.rest.issues.listComments({
+            // Paginate to ensure we don't miss existing bot comments
+            const comments = await github.paginate(github.rest.issues.listComments, {
               owner,
               repo,
               issue_number: pr_number,
@@ -281,16 +315,18 @@ jobs:
                   }
                 }
 
-                if (glamaServerPath) {
+                // Validate glamaServerPath: must be exactly "owner/repo" alphanumeric/hyphens
+                if (glamaServerPath && /^[a-zA-Z0-9_-]+\/[a-zA-Z0-9_.-]+$/.test(glamaServerPath)) {
+                  const safeGlamaPath = glamaServerPath;
                   await github.rest.issues.createComment({
                     owner,
                     repo,
                     issue_number: pr_number,
                     body: `${marker}\nThank you for adding the Glama badge!
 
-            Please make sure the server's badge shows an [A A A score](https://glama.ai/mcp/servers/${glamaServerPath}/score):
+            Please make sure the server's badge shows an [A A A score](https://glama.ai/mcp/servers/${safeGlamaPath}/score):
 
-            [![${glamaServerPath} MCP server](https://glama.ai/mcp/servers/${glamaServerPath}/badges/score.svg)](https://glama.ai/mcp/servers/${glamaServerPath})
+            [![${sanitizeMd(safeGlamaPath)} MCP server](https://glama.ai/mcp/servers/${safeGlamaPath}/badges/score.svg)](https://glama.ai/mcp/servers/${safeGlamaPath})
 
             If you need any assistance, feel free to ask questions here or on [Discord](https://glama.ai/discord).`
                   });
@@ -338,7 +374,7 @@ jobs:
             if (!noDuplicates) {
               const marker = '<!-- duplicate-check -->';
               if (!comments.some(c => c.body.includes(marker))) {
-                const dupes = duplicateUrls.map(u => `- ${u}`).join('\n');
+                const dupes = duplicateUrls.map(u => `- ${sanitizeUrl(u)}`).join('\n');
                 await github.rest.issues.createComment({
                   owner,
                   repo,
@@ -356,7 +392,7 @@ jobs:
             if (!allGithub) {
               const marker = '<!-- url-check -->';
               if (!comments.some(c => c.body.includes(marker))) {
-                const urls = nonGithubUrls.map(u => `- ${u}`).join('\n');
+                const urls = nonGithubUrls.map(u => `- ${sanitizeUrl(u)}`).join('\n');
                 await github.rest.issues.createComment({
                   owner,
                   repo,
@@ -375,7 +411,7 @@ jobs:
               const marker = '<!-- name-check -->';
               if (!comments.some(c => c.body.includes(marker))) {
                 const examples = badNameLines.map(
-                  b => `- \`${b.linkText}\` should be \`${b.expectedName}\``
+                  b => `- \`${sanitizeMd(b.linkText)}\` should be \`${sanitizeMd(b.expectedName)}\``
                 ).join('\n');
 
                 await github.rest.issues.createComment({
